@@ -24,12 +24,14 @@ jobs:
           rm -rf app/test app/lib/main.dart
           cp -r app_src/lib/. app/lib/
           M=app/android/app/src/main/AndroidManifest.xml
-          sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' $M
+          sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>\n    <application#' $M
+          sed -i 's#</application>#<service android:name="flutter.overlay.window.flutter_overlay_window.OverlayService" android:exported="false" android:foregroundServiceType="specialUse"><property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Overlay form AI"/></service>\n    </application>#' $M
+          sed -i 's#minSdk = flutter.minSdkVersion#minSdk = 23#; s#minSdkVersion flutter.minSdkVersion#minSdkVersion 23#' app/android/app/build.gradle* || true
           sed -i 's#android:label="[^"]*"#android:label="Form AI Groq"#' $M
       - name: Build release APK
         working-directory: app
         run: |
-          flutter pub add http shared_preferences
+          flutter pub add http shared_preferences flutter_overlay_window
           flutter build apk --release
       - uses: actions/upload-artifact@v4
         with:
