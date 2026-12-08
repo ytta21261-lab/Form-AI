@@ -11,7 +11,8 @@ class Q {
   final String id, text, type;
   final List<String> options;
   final bool required;
-  Q(this.id, this.text, this.type, this.options, this.required);
+  final int no;
+  Q(this.id, this.text, this.type, this.options, this.required, this.no);
 }
 
 class ParsedForm {
@@ -81,7 +82,7 @@ Future<ParsedForm> fetchForm(String url) async {
           final row = at(at(e, 3), 0);
           if (row != null) text = '$qTitle [baris: $row]';
         }
-        fields.add(Q(id, text, kind, opts, at(e, 2) == 1));
+        fields.add(Q(id, text, kind, opts, at(e, 2) == 1, fields.length + 1));
       }
     }
   }
@@ -98,10 +99,14 @@ Future<Map<String, dynamic>> askGroq(
     String key, String model, String profile, ParsedForm f) async {
   final qs = f.fields
       .map((q) => {
-            'id': q.id,
+            'no': q.no,
             'question': q.text,
             'type': q.type,
-            if (q.options.isNotEmpty) 'options': q.options,
+            if (q.options.isNotEmpty)
+              'options': [
+                for (var i = 0; i < q.options.length; i++)
+                  '${String.fromCharCode(65 + i)}. ${q.options[i]}'
+              ],
             'required': q.required,
           })
       .toList();
@@ -109,12 +114,12 @@ Future<Map<String, dynamic>> askGroq(
 Profil pengisi (gunakan untuk data pribadi): ${profile.trim().isEmpty ? '(kosong)' : profile}
 
 Aturan jawaban:
-- choice/dropdown: satu string yang PERSIS salah satu dari options.
-- checkbox: array string, tiap elemen PERSIS dari options.
+- choice/dropdown: HANYA satu huruf (A, B, C, ...) sesuai urutan options. Contoh: pilihan ke-4 = D, ke-2 = B. Tanpa teks lain.
+- checkbox: array huruf, contoh ["A","C"].
 - date: "YYYY-MM-DD". time: "HH:MM" (24 jam).
 - text/paragraph: jawaban singkat, bahasa sama dengan pertanyaan.
 - Jawab benar/paling masuk akal. Data pribadi yang tidak ada di profil: "" kecuali required=true (isi nilai wajar).
-Keluaran: HANYA objek JSON {"<id>": jawaban, ...} untuk semua id.
+Keluaran: HANYA objek JSON {"<no>": jawaban, ...} untuk semua nomor, berurutan.
 
 Pertanyaan:
 ${jsonEncode(qs)}''';
@@ -157,10 +162,31 @@ String? matchOpt(List<String> opts, String v) {
   return null;
 }
 
+String? pickOpt(List<String> opts, String v) {
+  final t = v.trim();
+  final m = RegExp(r'^([A-Za-z])(?:[\.\)\s:]|$)').firstMatch(t);
+  if (m != null) {
+    final i = m.group(1)!.toUpperCase().codeUnitAt(0) - 65;
+    if (i >= 0 && i < opts.length) return opts[i];
+  }
+  return matchOpt(opts, t);
+}
+
+String show(MapEntry<Q, List<String>> a) {
+  final o = a.key.options;
+  if (o.isEmpty || !{'choice', 'dropdown', 'checkbox'}.contains(a.key.type)) {
+    return a.value.join(', ');
+  }
+  return a.value.map((v) {
+    final i = o.indexOf(v);
+    return i < 0 ? v : '${String.fromCharCode(65 + i)}. $v';
+  }).join(', ');
+}
+
 List<MapEntry<Q, List<String>>> resolve(ParsedForm f, Map<String, dynamic> ans) {
   final out = <MapEntry<Q, List<String>>>[];
   for (final q in f.fields) {
-    final raw = ans[q.id];
+    final raw = ans[q.no.toString()] ?? ans[q.id];
     var vals = raw == null
         ? <String>[]
         : raw is List
@@ -169,7 +195,7 @@ List<MapEntry<Q, List<String>>> resolve(ParsedForm f, Map<String, dynamic> ans) 
     vals = vals.where((v) => v.trim().isNotEmpty).toList();
     if (q.options.isNotEmpty &&
         (q.type == 'choice' || q.type == 'dropdown' || q.type == 'checkbox')) {
-      vals = vals.map((v) => matchOpt(q.options, v)).whereType<String>().toList();
+      vals = vals.map((v) => pickOpt(q.options, v)).whereType<String>().toList();
       if (vals.isEmpty && q.required) vals = [q.options.first];
     }
     if (q.type != 'checkbox' && vals.length > 1) vals = [vals.first];
@@ -357,8 +383,8 @@ class _HomeState extends State<Home> {
           for (final a in answers)
             Card(
                 child: ListTile(
-                    title: Text(a.key.text),
-                    subtitle: Text(a.value.join(', ')))),
+                    title: Text('${a.key.no}. ${a.key.text}'),
+                    subtitle: Text(show(a)))),
           if (answers.isNotEmpty && !auto)
             FilledButton(
                 onPressed: busy ? null : _submit, child: const Text('Kirim')),
