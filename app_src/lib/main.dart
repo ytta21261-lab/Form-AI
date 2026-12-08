@@ -94,7 +94,7 @@ Future<ParsedForm> fetchForm(String url) async {
       'https://docs.google.com/forms/d/e/$fid/formResponse', fields, pages);
 }
 
-Future<Map<String, dynamic>> askGemini(
+Future<Map<String, dynamic>> askGroq(
     String key, String model, String profile, ParsedForm f) async {
   final qs = f.fields
       .map((q) => {
@@ -119,28 +119,25 @@ Keluaran: HANYA objek JSON {"<id>": jawaban, ...} untuk semua id.
 Pertanyaan:
 ${jsonEncode(qs)}''';
   final r = await http.post(
-    Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent'),
-    headers: {'Content-Type': 'application/json', 'x-goog-api-key': key},
+    Uri.parse('https://api.groq.com/openai/v1/chat/completions'),
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': 'Bearer $key'
+    },
     body: jsonEncode({
-      'contents': [
-        {
-          'parts': [
-            {'text': prompt}
-          ]
-        }
+      'model': model,
+      'messages': [
+        {'role': 'user', 'content': prompt}
       ],
-      'generationConfig': {
-        'responseMimeType': 'application/json',
-        'temperature': 0.4
-      }
+      'response_format': {'type': 'json_object'},
+      'temperature': 0.4
     }),
   );
   if (r.statusCode != 200) {
-    throw 'Gemini HTTP ${r.statusCode}: ${utf8.decode(r.bodyBytes, allowMalformed: true)}';
+    throw 'Groq HTTP ${r.statusCode}: ${utf8.decode(r.bodyBytes, allowMalformed: true)}';
   }
   final j = jsonDecode(utf8.decode(r.bodyBytes));
-  final txt0 = j['candidates'][0]['content']['parts'][0]['text'];
+  final txt0 = j['choices'][0]['message']['content'];
   final txt = txt0.toString().replaceAll(RegExp(r'^```(?:json)?|```$', multiLine: true), '').trim();
   return Map<String, dynamic>.from(jsonDecode(txt));
 }
@@ -218,7 +215,7 @@ class App extends StatelessWidget {
   const App({super.key});
   @override
   Widget build(BuildContext c) => MaterialApp(
-        title: 'Form AI',
+        title: 'Form AI Groq',
         theme: ThemeData(colorSchemeSeed: Colors.deepPurple, useMaterial3: true),
         home: const Home(),
       );
@@ -232,7 +229,7 @@ class Home extends StatefulWidget {
 
 class _HomeState extends State<Home> {
   final apiKey = TextEditingController();
-  final model = TextEditingController(text: 'gemini-2.5-flash');
+  final model = TextEditingController(text: 'llama-3.3-70b-versatile');
   final profile = TextEditingController();
   final link = TextEditingController();
   bool auto = false, busy = false;
@@ -271,7 +268,7 @@ class _HomeState extends State<Home> {
       final f = await fetchForm(link.text.trim());
       form = f;
       setState(() => log = '"${f.title}": ${f.fields.length} pertanyaan. Meminta jawaban AI...');
-      final raw = await askGemini(apiKey.text.trim(), model.text.trim(), profile.text, f);
+      final raw = await askGroq(apiKey.text.trim(), model.text.trim(), profile.text, f);
       answers = resolve(f, raw);
       if (auto) {
         await _submit();
@@ -308,7 +305,7 @@ class _HomeState extends State<Home> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Form AI')),
+      appBar: AppBar(title: const Text('Form AI Groq')),
       body: SafeArea(
         child: ListView(padding: const EdgeInsets.all(16), children: [
           TextField(
@@ -324,7 +321,7 @@ class _HomeState extends State<Home> {
                   controller: apiKey,
                   obscureText: true,
                   decoration: const InputDecoration(
-                      labelText: 'Gemini API key', border: OutlineInputBorder())),
+                      labelText: 'Groq API key', border: OutlineInputBorder())),
               const SizedBox(height: 8),
               TextField(
                   controller: model,
