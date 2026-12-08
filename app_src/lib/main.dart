@@ -1,1 +1,372 @@
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
+void main() => runApp(const App());
+
+dynamic at(dynamic l, int i) => (l is List && i < l.length) ? l[i] : null;
+
+class Q {
+  final String id, text, type;
+  final List<String> options;
+  final bool required;
+  Q(this.id, this.text, this.type, this.options, this.required);
+}
+
+class ParsedForm {
+  final String title, action;
+  final List<Q> fields;
+  final int pages;
+  ParsedForm(this.title, this.action, this.fields, this.pages);
+}
+
+String? kindOf(dynamic t) {
+  switch (t) {
+    case 0: return 'text';
+    case 1: return 'paragraph';
+    case 2: return 'choice';
+    case 3: return 'dropdown';
+    case 4: return 'checkbox';
+    case 5: return 'choice'; // skala linear
+    case 7: return 'choice'; // grid (per baris)
+    case 9: return 'date';
+    case 10: return 'time';
+  }
+  return null;
+}
+
+const ua =
+    'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36';
+
+Future<ParsedForm> fetchForm(String url) async {
+  final r = await http.get(Uri.parse(url),
+      headers: {'User-Agent': ua, 'Accept-Language': 'id,en;q=0.8'});
+  if (r.statusCode != 200) {
+    throw 'Gagal membuka form (HTTP ${r.statusCode}). Form harus publik tanpa login.';
+  }
+  final html = utf8.decode(r.bodyBytes, allowMalformed: true);
+  final m = RegExp(r'FB_PUBLIC_LOAD_DATA_\s*=\s*(.*?);\s*</script>', dotAll: true)
+      .firstMatch(html);
+  if (m == null) throw 'Struktur form tidak ditemukan (form butuh login?).';
+  final data = jsonDecode(m.group(1)!);
+  final title = (at(at(data, 1), 8) ?? at(data, 3) ?? 'Form').toString();
+  final items = at(at(data, 1), 1);
+  final fields = <Q>[];
+  int pages = 1;
+  if (items is List) {
+    for (final it in items) {
+      final t = at(it, 3);
+      if (t == 8) {
+        pages++;
+        continue;
+      }
+      final kind = kindOf(t);
+      final entries = at(it, 4);
+      if (kind == null || entries is! List) continue;
+      final qTitle = (at(it, 1) ?? '').toString();
+      for (final e in entries) {
+        final id = at(e, 0)?.toString();
+        if (id == null) continue;
+        final opts = <String>[];
+        final rawOpts = at(e, 1);
+        if (rawOpts is List) {
+          for (final o in rawOpts) {
+            final label = at(o, 0);
+            if (label != null && at(o, 4) != 1) opts.add(label.toString());
+          }
+        }
+        var text = qTitle;
+        if (t == 7) {
+          final row = at(at(e, 3), 0);
+          if (row != null) text = '$qTitle [baris: $row]';
+        }
+        fields.add(Q(id, text, kind, opts, at(e, 2) == 1));
+      }
+    }
+  }
+  var fid = RegExp(r'forms/d/e/([A-Za-z0-9_-]+)/(?:formResponse|viewform)')
+      .firstMatch(html)
+      ?.group(1);
+  fid ??= RegExp(r'/d/e/([A-Za-z0-9_-]+)').firstMatch(url)?.group(1);
+  if (fid == null) throw 'ID form tidak ditemukan.';
+  return ParsedForm(title,
+      'https://docs.google.com/forms/d/e/$fid/formResponse', fields, pages);
+}
+
+Future<Map<String, dynamic>> askGemini(
+    String key, String model, String profile, ParsedForm f) async {
+  final qs = f.fields
+      .map((q) => {
+            'id': q.id,
+            'question': q.text,
+            'type': q.type,
+            if (q.options.isNotEmpty) 'options': q.options,
+            'required': q.required,
+          })
+      .toList();
+  final prompt = '''Kamu mengisi Google Form berjudul "${f.title}".
+Profil pengisi (gunakan untuk data pribadi): ${profile.trim().isEmpty ? '(kosong)' : profile}
+
+Aturan jawaban:
+- choice/dropdown: satu string yang PERSIS salah satu dari options.
+- checkbox: array string, tiap elemen PERSIS dari options.
+- date: "YYYY-MM-DD". time: "HH:MM" (24 jam).
+- text/paragraph: jawaban singkat, bahasa sama dengan pertanyaan.
+- Jawab benar/paling masuk akal. Data pribadi yang tidak ada di profil: "" kecuali required=true (isi nilai wajar).
+Keluaran: HANYA objek JSON {"<id>": jawaban, ...} untuk semua id.
+
+Pertanyaan:
+${jsonEncode(qs)}''';
+  final r = await http.post(
+    Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent'),
+    headers: {'Content-Type': 'application/json', 'x-goog-api-key': key},
+    body: jsonEncode({
+      'contents': [
+        {
+          'parts': [
+            {'text': prompt}
+          ]
+        }
+      ],
+      'generationConfig': {
+        'responseMimeType': 'application/json',
+        'temperature': 0.4
+      }
+    }),
+  );
+  if (r.statusCode != 200) {
+    throw 'Gemini HTTP ${r.statusCode}: ${utf8.decode(r.bodyBytes, allowMalformed: true)}';
+  }
+  final j = jsonDecode(utf8.decode(r.bodyBytes));
+  final txt0 = j['candidates'][0]['content']['parts'][0]['text'];
+  final txt = txt0.toString().replaceAll(RegExp(r'^```(?:json)?|```$', multiLine: true), '').trim();
+  return Map<String, dynamic>.from(jsonDecode(txt));
+}
+
+String? matchOpt(List<String> opts, String v) {
+  final s = v.trim().toLowerCase();
+  for (final o in opts) {
+    if (o == v) return o;
+  }
+  for (final o in opts) {
+    if (o.trim().toLowerCase() == s) return o;
+  }
+  for (final o in opts) {
+    final l = o.trim().toLowerCase();
+    if (s.isNotEmpty && (l.contains(s) || s.contains(l))) return o;
+  }
+  return null;
+}
+
+List<MapEntry<Q, List<String>>> resolve(ParsedForm f, Map<String, dynamic> ans) {
+  final out = <MapEntry<Q, List<String>>>[];
+  for (final q in f.fields) {
+    final raw = ans[q.id];
+    var vals = raw == null
+        ? <String>[]
+        : raw is List
+            ? raw.map((e) => e.toString()).toList()
+            : [raw.toString()];
+    vals = vals.where((v) => v.trim().isNotEmpty).toList();
+    if (q.options.isNotEmpty &&
+        (q.type == 'choice' || q.type == 'dropdown' || q.type == 'checkbox')) {
+      vals = vals.map((v) => matchOpt(q.options, v)).whereType<String>().toList();
+      if (vals.isEmpty && q.required) vals = [q.options.first];
+    }
+    if (q.type != 'checkbox' && vals.length > 1) vals = [vals.first];
+    if (vals.isNotEmpty) out.add(MapEntry(q, vals));
+  }
+  return out;
+}
+
+String buildBody(ParsedForm f, List<MapEntry<Q, List<String>>> answers) {
+  final p = <MapEntry<String, String>>[];
+  for (final a in answers) {
+    final q = a.key;
+    final v = a.value;
+    if (q.type == 'date') {
+      final d = v.first.split('-');
+      if (d.length == 3) {
+        p.add(MapEntry('entry.${q.id}_year', int.parse(d[0]).toString()));
+        p.add(MapEntry('entry.${q.id}_month', int.parse(d[1]).toString()));
+        p.add(MapEntry('entry.${q.id}_day', int.parse(d[2]).toString()));
+      }
+    } else if (q.type == 'time') {
+      final t = v.first.split(':');
+      if (t.length >= 2) {
+        p.add(MapEntry('entry.${q.id}_hour', int.parse(t[0]).toString()));
+        p.add(MapEntry('entry.${q.id}_minute', int.parse(t[1]).toString()));
+      }
+    } else {
+      for (final x in v) {
+        p.add(MapEntry('entry.${q.id}', x));
+      }
+    }
+  }
+  if (f.pages > 1) {
+    p.add(MapEntry('pageHistory', List.generate(f.pages, (i) => i).join(',')));
+  }
+  return p
+      .map((e) =>
+          '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}')
+      .join('&');
+}
+
+class App extends StatelessWidget {
+  const App({super.key});
+  @override
+  Widget build(BuildContext c) => MaterialApp(
+        title: 'Form AI',
+        theme: ThemeData(colorSchemeSeed: Colors.deepPurple, useMaterial3: true),
+        home: const Home(),
+      );
+}
+
+class Home extends StatefulWidget {
+  const Home({super.key});
+  @override
+  State<Home> createState() => _HomeState();
+}
+
+class _HomeState extends State<Home> {
+  final apiKey = TextEditingController();
+  final model = TextEditingController(text: 'gemini-2.5-flash');
+  final profile = TextEditingController();
+  final link = TextEditingController();
+  bool auto = false, busy = false;
+  String log = '';
+  ParsedForm? form;
+  List<MapEntry<Q, List<String>>> answers = [];
+
+  @override
+  void initState() {
+    super.initState();
+    SharedPreferences.getInstance().then((p) {
+      apiKey.text = p.getString('k') ?? '';
+      model.text = p.getString('m') ?? model.text;
+      profile.text = p.getString('p') ?? '';
+      auto = p.getBool('a') ?? false;
+      if (mounted) setState(() {});
+    });
+  }
+
+  Future<void> _run() async {
+    if (apiKey.text.trim().isEmpty || link.text.trim().isEmpty) {
+      setState(() => log = 'Isi API key dan link form.');
+      return;
+    }
+    setState(() {
+      busy = true;
+      log = 'Membaca form...';
+      answers = [];
+    });
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setString('k', apiKey.text.trim());
+      await p.setString('m', model.text.trim());
+      await p.setString('p', profile.text);
+      await p.setBool('a', auto);
+      final f = await fetchForm(link.text.trim());
+      form = f;
+      setState(() => log = '"${f.title}": ${f.fields.length} pertanyaan. Meminta jawaban AI...');
+      final raw = await askGemini(apiKey.text.trim(), model.text.trim(), profile.text, f);
+      answers = resolve(f, raw);
+      if (auto) {
+        await _submit();
+      } else {
+        setState(() => log = 'Cek jawaban, lalu tekan Kirim.');
+      }
+    } catch (e) {
+      setState(() => log = 'Error: $e');
+    } finally {
+      setState(() => busy = false);
+    }
+  }
+
+  Future<void> _submit() async {
+    final f = form!;
+    setState(() => busy = true);
+    try {
+      final r = await http.post(Uri.parse(f.action),
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'User-Agent': ua
+          },
+          body: buildBody(f, answers));
+      setState(() => log = (r.statusCode == 200 || r.statusCode == 302)
+          ? 'Terkirim ✓ (${answers.length} jawaban)'
+          : 'Gagal kirim (HTTP ${r.statusCode}). Mungkin ada pertanyaan wajib terlewat, upload file, atau login.');
+    } catch (e) {
+      setState(() => log = 'Error kirim: $e');
+    } finally {
+      setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Form AI')),
+      body: SafeArea(
+        child: ListView(padding: const EdgeInsets.all(16), children: [
+          TextField(
+              controller: link,
+              decoration: const InputDecoration(
+                  labelText: 'Link Google Form', border: OutlineInputBorder())),
+          const SizedBox(height: 12),
+          ExpansionTile(
+            title: const Text('Pengaturan'),
+            tilePadding: EdgeInsets.zero,
+            children: [
+              TextField(
+                  controller: apiKey,
+                  obscureText: true,
+                  decoration: const InputDecoration(
+                      labelText: 'Gemini API key', border: OutlineInputBorder())),
+              const SizedBox(height: 8),
+              TextField(
+                  controller: model,
+                  decoration: const InputDecoration(
+                      labelText: 'Model', border: OutlineInputBorder())),
+              const SizedBox(height: 8),
+              TextField(
+                  controller: profile,
+                  minLines: 2,
+                  maxLines: 5,
+                  decoration: const InputDecoration(
+                      labelText: 'Profil (nama, NIM, kelas, dll.)',
+                      border: OutlineInputBorder())),
+              SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Kirim otomatis tanpa preview'),
+                  value: auto,
+                  onChanged: (v) => setState(() => auto = v)),
+            ],
+          ),
+          const SizedBox(height: 8),
+          FilledButton.icon(
+              onPressed: busy ? null : _run,
+              icon: busy
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.auto_awesome),
+              label: const Text('Jawab dengan AI')),
+          const SizedBox(height: 12),
+          if (log.isNotEmpty) Text(log),
+          for (final a in answers)
+            Card(
+                child: ListTile(
+                    title: Text(a.key.text),
+                    subtitle: Text(a.value.join(', ')))),
+          if (answers.isNotEmpty && !auto)
+            FilledButton(
+                onPressed: busy ? null : _submit, child: const Text('Kirim')),
+        ]),
+      ),
+    );
+  }
+}
