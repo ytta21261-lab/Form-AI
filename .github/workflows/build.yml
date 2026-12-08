@@ -24,14 +24,19 @@ jobs:
           rm -rf app/test app/lib/main.dart
           cp -r app_src/lib/. app/lib/
           M=app/android/app/src/main/AndroidManifest.xml
+          sed -i 's#android:label="[^"]*"#android:label="Form AI Groq"#' $M
           sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>\n    <application#' $M
           sed -i 's#</application>#<service android:name="flutter.overlay.window.flutter_overlay_window.OverlayService" android:exported="false" android:foregroundServiceType="specialUse"><property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Overlay form AI"/></service>\n    </application>#' $M
-          sed -i 's#minSdk = flutter.minSdkVersion#minSdk = 23#; s#minSdkVersion flutter.minSdkVersion#minSdkVersion 23#' app/android/app/build.gradle* || true
-          sed -i 's#android:label="[^"]*"#android:label="Form AI Groq"#' $M
+          mkdir -p app/android/app/src/main/kotlin/com/formai/bot app/android/app/src/main/res/xml app/android/app/src/main/res/values
+          cp android_src/FormBotService.kt app/android/app/src/main/kotlin/com/formai/bot/
+          cp android_src/form_bot_config.xml app/android/app/src/main/res/xml/
+          cp android_src/bot_strings.xml app/android/app/src/main/res/values/
+          sed -i '/<\/application>/e cat android_src/bot_service.xml' $M
+          sed -i 's#minSdk = flutter.minSdkVersion#minSdk = 24#; s#minSdkVersion flutter.minSdkVersion#minSdkVersion 24#' app/android/app/build.gradle* || true
       - name: Build release APK
         working-directory: app
         run: |
-          flutter pub add http shared_preferences flutter_overlay_window
+          flutter pub add http shared_preferences flutter_overlay_window android_intent_plus
           flutter build apk --release
       - uses: actions/upload-artifact@v4
         with:
