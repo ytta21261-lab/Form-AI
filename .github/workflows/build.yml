@@ -22,7 +22,6 @@ jobs:
         run: |
           flutter create --org com.formaigroq --project-name form_ai --platforms=android app
           rm -rf app/test app/lib/main.dart
-          cp app_src/pubspec.yaml app/pubspec.yaml
           cp -r app_src/lib/. app/lib/
           M=app/android/app/src/main/AndroidManifest.xml
           sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' $M
@@ -30,7 +29,7 @@ jobs:
       - name: Build release APK
         working-directory: app
         run: |
-          flutter pub get
+          flutter pub add http shared_preferences
           flutter build apk --release
       - uses: actions/upload-artifact@v4
         with:
