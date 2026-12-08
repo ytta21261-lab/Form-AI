@@ -20,13 +20,13 @@ jobs:
           cache: true
       - name: Generate Android project
         run: |
-          flutter create --org com.formai --project-name form_ai --platforms=android app
+          flutter create --org com.formaigroq --project-name form_ai --platforms=android app
           rm -rf app/test app/lib/main.dart
           cp app_src/pubspec.yaml app/pubspec.yaml
           cp -r app_src/lib/. app/lib/
           M=app/android/app/src/main/AndroidManifest.xml
           sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' $M
-          sed -i 's#android:label="[^"]*"#android:label="Form AI"#' $M
+          sed -i 's#android:label="[^"]*"#android:label="Form AI Groq"#' $M
       - name: Build release APK
         working-directory: app
         run: |
@@ -34,10 +34,10 @@ jobs:
           flutter build apk --release
       - uses: actions/upload-artifact@v4
         with:
-          name: form-ai-apk
+          name: form-ai-groq-apk
           path: app/build/app/outputs/flutter-apk/app-release.apk
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ github.run_number }}
-          name: Form AI build ${{ github.run_number }}
+          tag_name: groq-build-${{ github.run_number }}
+          name: Form AI Groq build ${{ github.run_number }}
           files: app/build/app/outputs/flutter-apk/app-release.apk
