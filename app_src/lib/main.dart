@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:android_intent_plus/android_intent.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
@@ -260,7 +261,7 @@ class _HomeState extends State<Home> {
   final model = TextEditingController(text: 'llama-3.3-70b-versatile');
   final profile = TextEditingController();
   final link = TextEditingController();
-  bool auto = false, busy = false;
+  bool auto = false, busy = false, botNext = true, botSubmit = false, botRunning = false;
   String log = '';
   ParsedForm? form;
   List<MapEntry<Q, List<String>>> answers = [];
@@ -273,8 +274,42 @@ class _HomeState extends State<Home> {
       model.text = p.getString('m') ?? model.text;
       profile.text = p.getString('p') ?? '';
       auto = p.getBool('a') ?? false;
+      botNext = p.getBool('bn') ?? true;
+      botSubmit = p.getBool('bs') ?? false;
       if (mounted) setState(() {});
     });
+  }
+
+  Future<void> _bot() async {
+    if (!await botAlive()) {
+      setState(() => log =
+          'Aktifkan dulu: Aksesibilitas > Form Bot > ON, lalu kembali ke sini.');
+      await openA11y();
+      return;
+    }
+    await botStart(form!, answers, autoNext: botNext, autoSubmit: botSubmit);
+    setState(() {
+      botRunning = true;
+      log = 'Bot jalan. Pindah ke browser yang sudah membuka form.';
+    });
+    _poll();
+  }
+
+  Future<void> _stopBot() async {
+    await botStop();
+    setState(() => botRunning = false);
+  }
+
+  Future<void> _poll() async {
+    while (botRunning && mounted) {
+      await Future.delayed(const Duration(seconds: 1));
+      final s = await botStatus();
+      if (!mounted) return;
+      setState(() {
+        log = s;
+        if (botFinished(s)) botRunning = false;
+      });
+    }
   }
 
   Future<void> _savePrefs() async {
@@ -401,6 +436,22 @@ class _HomeState extends State<Home> {
                   title: const Text('Kirim otomatis tanpa preview'),
                   value: auto,
                   onChanged: (v) => setState(() => auto = v)),
+              SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Bot: klik "Berikutnya" otomatis'),
+                  value: botNext,
+                  onChanged: (v) {
+                    setState(() => botNext = v);
+                    SharedPreferences.getInstance().then((p) => p.setBool('bn', v));
+                  }),
+              SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Bot: klik "Kirim" otomatis'),
+                  value: botSubmit,
+                  onChanged: (v) {
+                    setState(() => botSubmit = v);
+                    SharedPreferences.getInstance().then((p) => p.setBool('bs', v));
+                  }),
             ],
           ),
           const SizedBox(height: 8),
@@ -418,6 +469,11 @@ class _HomeState extends State<Home> {
               onPressed: busy ? null : _float,
               icon: const Icon(Icons.bubble_chart),
               label: const Text('Mode mengambang')),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+              onPressed: openA11y,
+              icon: const Icon(Icons.accessibility_new),
+              label: const Text('Aktifkan akses Bot (Aksesibilitas)')),
           const SizedBox(height: 12),
           if (log.isNotEmpty) Text(log),
           for (final a in answers)
@@ -425,9 +481,16 @@ class _HomeState extends State<Home> {
                 child: ListTile(
                     title: Text('${a.key.no}. ${a.key.text}'),
                     subtitle: Text(show(a)))),
-          if (answers.isNotEmpty && !auto)
-            FilledButton(
+          if (answers.isNotEmpty)
+            FilledButton.icon(
+                onPressed: busy ? null : (botRunning ? _stopBot : _bot),
+                icon: const Icon(Icons.smart_toy),
+                label: Text(botRunning ? 'Stop Bot' : 'Jalankan Bot (klik otomatis)')),
+          if (answers.isNotEmpty && !auto) ...[
+            const SizedBox(height: 8),
+            OutlinedButton(
                 onPressed: busy ? null : _submit, child: const Text('Kirim')),
+          ],
         ]),
       ),
     );
@@ -492,7 +555,7 @@ class OverlayPanel extends StatefulWidget {
 }
 
 class _OverlayPanelState extends State<OverlayPanel> {
-  bool open = false, busy = false, auto = false;
+  bool open = false, busy = false, auto = false, botNext = true, botSubmit = false, botRunning = false;
   final link = TextEditingController();
   String log = '', apiKey = '', model = '', profile = '';
   ParsedForm? form;
@@ -505,6 +568,8 @@ class _OverlayPanelState extends State<OverlayPanel> {
     model = p.getString('m') ?? '';
     profile = p.getString('p') ?? '';
     auto = p.getBool('a') ?? false;
+    botNext = p.getBool('bn') ?? true;
+    botSubmit = p.getBool('bs') ?? false;
   }
 
   Future<void> _toggle() async {
@@ -556,6 +621,38 @@ class _OverlayPanelState extends State<OverlayPanel> {
     if (mounted) setState(() => busy = false);
   }
 
+  Future<void> _bot() async {
+    if (!await botAlive()) {
+      setState(() => log =
+          'Aktifkan akses Bot dulu di aplikasi utama (tombol Aksesibilitas).');
+      return;
+    }
+    await botStart(form!, answers, autoNext: botNext, autoSubmit: botSubmit);
+    setState(() {
+      botRunning = true;
+      log = 'Bot jalan...';
+    });
+    await _toggle();
+    _poll();
+  }
+
+  Future<void> _stopBot() async {
+    await botStop();
+    setState(() => botRunning = false);
+  }
+
+  Future<void> _poll() async {
+    while (botRunning && mounted) {
+      await Future.delayed(const Duration(seconds: 1));
+      final s = await botStatus();
+      if (!mounted) return;
+      setState(() {
+        log = s;
+        if (botFinished(s)) botRunning = false;
+      });
+    }
+  }
+
   Future<void> _send() async {
     setState(() => busy = true);
     final m = await submitForm(form!, answers);
@@ -580,8 +677,9 @@ class _OverlayPanelState extends State<OverlayPanel> {
               borderRadius: BorderRadius.horizontal(left: Radius.circular(22)),
               boxShadow: [BoxShadow(color: Colors.black54, blurRadius: 6)],
             ),
-            child: const Center(
-                child: Icon(Icons.auto_awesome, color: Colors.white70, size: 20)),
+            child: Center(
+                child: Icon(botRunning ? Icons.smart_toy : Icons.auto_awesome,
+                    color: Colors.white70, size: 20)),
           ),
         ),
       );
@@ -652,17 +750,78 @@ class _OverlayPanelState extends State<OverlayPanel> {
               ],
             ),
           ),
-          if (answers.isNotEmpty && !auto)
+          if (answers.isNotEmpty)
             Padding(
               padding: const EdgeInsets.all(10),
-              child: SizedBox(
-                width: double.infinity,
-                child: FilledButton(
-                    onPressed: busy ? null : _send, child: const Text('Kirim')),
-              ),
+              child: Row(children: [
+                Expanded(
+                  child: FilledButton(
+                      onPressed: busy ? null : (botRunning ? _stopBot : _bot),
+                      child: Text(botRunning ? 'Stop Bot' : 'Jalankan Bot')),
+                ),
+                if (!auto) ...[
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton(
+                        onPressed: busy ? null : _send,
+                        child: const Text('Kirim')),
+                  ),
+                ],
+              ]),
             ),
         ]),
       ),
     );
   }
 }
+
+// ================= BOT AKSESIBILITAS =================
+Future<void> botStart(ParsedForm f, List<MapEntry<Q, List<String>>> answers,
+    {required bool autoNext, required bool autoSubmit}) async {
+  final p = await SharedPreferences.getInstance();
+  final jobs = [
+    for (final a in answers)
+      {
+        'no': a.key.no,
+        'q': a.key.text,
+        'type': a.key.type,
+        'options': a.key.options,
+        'answers': a.value,
+      }
+  ];
+  await p.setString(
+      'bot_job',
+      jsonEncode(
+          {'autoNext': autoNext, 'autoSubmit': autoSubmit, 'jobs': jobs}));
+  await p.setString('bot_status', 'Menunggu bot...');
+  await p.setString(
+      'bot_cmd', 'start|${DateTime.now().millisecondsSinceEpoch}');
+}
+
+Future<void> botStop() async {
+  final p = await SharedPreferences.getInstance();
+  await p.setString('bot_cmd', 'stop|${DateTime.now().millisecondsSinceEpoch}');
+}
+
+Future<String> botStatus() async {
+  final p = await SharedPreferences.getInstance();
+  await p.reload();
+  return p.getString('bot_status') ?? '';
+}
+
+Future<bool> botAlive() async {
+  final p = await SharedPreferences.getInstance();
+  await p.reload();
+  final t = p.getInt('bot_alive') ?? 0;
+  return DateTime.now().millisecondsSinceEpoch - t < 4000;
+}
+
+bool botFinished(String s) =>
+    s.startsWith('Selesai') ||
+    s.startsWith('Dihentikan') ||
+    s.startsWith('Berhenti') ||
+    s.startsWith('Error');
+
+Future<void> openA11y() =>
+    const AndroidIntent(action: 'android.settings.ACCESSIBILITY_SETTINGS')
+        .launch();
