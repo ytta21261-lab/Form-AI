@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bot_label">Form Bot</string>
+    <string name="bot_desc">Membaca halaman Google Form di browser dan mengklik jawaban sesuai hasil AI.</string>
+</resources>
