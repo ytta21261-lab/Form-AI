@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -275,6 +277,39 @@ class _HomeState extends State<Home> {
     });
   }
 
+  Future<void> _savePrefs() async {
+    final p = await SharedPreferences.getInstance();
+    await p.setString('k', apiKey.text.trim());
+    await p.setString('m', model.text.trim());
+    await p.setString('p', profile.text);
+    await p.setBool('a', auto);
+  }
+
+  Future<void> _float() async {
+    await _savePrefs();
+    var ok = await FlutterOverlayWindow.isPermissionGranted();
+    if (!ok) ok = await FlutterOverlayWindow.requestPermission() ?? false;
+    if (!ok) {
+      setState(() => log = 'Izinkan "Tampil di atas aplikasi lain", lalu coba lagi.');
+      return;
+    }
+    if (await FlutterOverlayWindow.isActive()) {
+      await FlutterOverlayWindow.closeOverlay();
+    }
+    await FlutterOverlayWindow.showOverlay(
+      enableDrag: true,
+      overlayTitle: 'Form AI',
+      overlayContent: 'Mode mengambang aktif',
+      flag: OverlayFlag.defaultFlag,
+      alignment: OverlayAlignment.centerRight,
+      positionGravity: PositionGravity.auto,
+      height: 76,
+      width: 44,
+    );
+    setState(() => log =
+        'Tonjolan aktif di tepi layar. Salin link form di browser, lalu ketuk tonjolan.');
+  }
+
   Future<void> _run() async {
     if (apiKey.text.trim().isEmpty || link.text.trim().isEmpty) {
       setState(() => log = 'Isi API key dan link form.');
@@ -378,6 +413,11 @@ class _HomeState extends State<Home> {
                       child: CircularProgressIndicator(strokeWidth: 2))
                   : const Icon(Icons.auto_awesome),
               label: const Text('Jawab dengan AI')),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+              onPressed: busy ? null : _float,
+              icon: const Icon(Icons.bubble_chart),
+              label: const Text('Mode mengambang')),
           const SizedBox(height: 12),
           if (log.isNotEmpty) Text(log),
           for (final a in answers)
@@ -388,6 +428,239 @@ class _HomeState extends State<Home> {
           if (answers.isNotEmpty && !auto)
             FilledButton(
                 onPressed: busy ? null : _submit, child: const Text('Kirim')),
+        ]),
+      ),
+    );
+  }
+}
+
+// ================= MODE MENGAMBANG =================
+Future<Map<String, dynamic>> askAI(String k, String m, String p, ParsedForm f) =>
+    askGroq(k, m, p, f);
+
+Future<String> submitForm(
+    ParsedForm f, List<MapEntry<Q, List<String>>> answers) async {
+  try {
+    final r = await http.post(Uri.parse(f.action),
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'User-Agent': ua
+        },
+        body: buildBody(f, answers));
+    return (r.statusCode == 200 || r.statusCode == 302)
+        ? 'Terkirim ✓ (${answers.length} jawaban)'
+        : 'Gagal kirim (HTTP ${r.statusCode}).';
+  } catch (e) {
+    return 'Error kirim: $e';
+  }
+}
+
+String shortAns(MapEntry<Q, List<String>> a) {
+  final o = a.key.options;
+  if (o.isNotEmpty && {'choice', 'dropdown', 'checkbox'}.contains(a.key.type)) {
+    return a.value.map((v) {
+      final i = o.indexOf(v);
+      return i < 0 ? '?' : String.fromCharCode(65 + i);
+    }).join(',');
+  }
+  final t = a.value.join(', ');
+  return t.length > 40 ? '${t.substring(0, 40)}…' : t;
+}
+
+const barGrad = LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: [Color(0xFF000000), Color(0xFF7A7A7A)]);
+
+@pragma('vm:entry-point')
+void overlayMain() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(MaterialApp(
+    debugShowCheckedModeBanner: false,
+    theme: ThemeData(
+        brightness: Brightness.dark,
+        useMaterial3: true,
+        colorSchemeSeed: Colors.grey),
+    home: const OverlayPanel(),
+  ));
+}
+
+class OverlayPanel extends StatefulWidget {
+  const OverlayPanel({super.key});
+  @override
+  State<OverlayPanel> createState() => _OverlayPanelState();
+}
+
+class _OverlayPanelState extends State<OverlayPanel> {
+  bool open = false, busy = false, auto = false;
+  final link = TextEditingController();
+  String log = '', apiKey = '', model = '', profile = '';
+  ParsedForm? form;
+  List<MapEntry<Q, List<String>>> answers = [];
+
+  Future<void> _load() async {
+    final p = await SharedPreferences.getInstance();
+    await p.reload();
+    apiKey = p.getString('k') ?? '';
+    model = p.getString('m') ?? '';
+    profile = p.getString('p') ?? '';
+    auto = p.getBool('a') ?? false;
+  }
+
+  Future<void> _toggle() async {
+    if (!open) {
+      await _load();
+      setState(() => open = true);
+      await FlutterOverlayWindow.updateFlag(OverlayFlag.focusPointer);
+      await FlutterOverlayWindow.resizeOverlay(340, 520, false);
+      _paste();
+    } else {
+      setState(() => open = false);
+      await FlutterOverlayWindow.resizeOverlay(44, 76, true);
+      await FlutterOverlayWindow.updateFlag(OverlayFlag.defaultFlag);
+    }
+  }
+
+  Future<void> _paste() async {
+    final d = await Clipboard.getData('text/plain');
+    final t = d?.text?.trim() ?? '';
+    if (t.contains('google.com/forms') || t.contains('forms.gle')) {
+      setState(() => link.text = t);
+    }
+  }
+
+  Future<void> _run() async {
+    if (apiKey.isEmpty) {
+      setState(() => log = 'Isi API key di aplikasi utama dulu.');
+      return;
+    }
+    if (link.text.trim().isEmpty) {
+      setState(() => log = 'Tempel link form dulu.');
+      return;
+    }
+    setState(() {
+      busy = true;
+      log = 'Membaca form...';
+      answers = [];
+    });
+    try {
+      final f = await fetchForm(link.text.trim());
+      form = f;
+      setState(() => log = '${f.fields.length} pertanyaan. Menjawab...');
+      final raw = await askAI(apiKey, model, profile, f);
+      answers = resolve(f, raw);
+      log = auto ? await submitForm(f, answers) : 'Cek jawaban, lalu Kirim.';
+    } catch (e) {
+      log = 'Error: $e';
+    }
+    if (mounted) setState(() => busy = false);
+  }
+
+  Future<void> _send() async {
+    setState(() => busy = true);
+    final m = await submitForm(form!, answers);
+    if (mounted) {
+      setState(() {
+        log = m;
+        busy = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!open) {
+      return Material(
+        type: MaterialType.transparency,
+        child: GestureDetector(
+          onTap: _toggle,
+          child: Container(
+            decoration: const BoxDecoration(
+              gradient: barGrad,
+              borderRadius: BorderRadius.horizontal(left: Radius.circular(22)),
+              boxShadow: [BoxShadow(color: Colors.black54, blurRadius: 6)],
+            ),
+            child: const Center(
+                child: Icon(Icons.auto_awesome, color: Colors.white70, size: 20)),
+          ),
+        ),
+      );
+    }
+    return Material(
+      type: MaterialType.transparency,
+      child: Container(
+        decoration: BoxDecoration(
+          color: const Color(0xFF1B1B1B),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: Colors.white24),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(children: [
+          Container(
+            decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                    colors: [Color(0xFF000000), Color(0xFF7A7A7A)])),
+            padding: const EdgeInsets.only(left: 12),
+            child: Row(children: [
+              const Icon(Icons.auto_awesome, size: 18, color: Colors.white70),
+              const SizedBox(width: 8),
+              const Expanded(
+                  child: Text('Form AI',
+                      style: TextStyle(fontWeight: FontWeight.bold))),
+              IconButton(
+                  icon: const Icon(Icons.remove), onPressed: _toggle),
+              IconButton(
+                  icon: const Icon(Icons.close),
+                  onPressed: () => FlutterOverlayWindow.closeOverlay()),
+            ]),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(10),
+            child: Column(children: [
+              TextField(
+                controller: link,
+                decoration: InputDecoration(
+                  isDense: true,
+                  labelText: 'Link Google Form',
+                  border: const OutlineInputBorder(),
+                  suffixIcon: IconButton(
+                      icon: const Icon(Icons.content_paste), onPressed: _paste),
+                ),
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                    onPressed: busy ? null : _run,
+                    child: Text(busy ? 'Memproses...' : 'Jawab dengan AI')),
+              ),
+              if (log.isNotEmpty)
+                Padding(
+                    padding: const EdgeInsets.only(top: 6), child: Text(log)),
+            ]),
+          ),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              children: [
+                for (final a in answers)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Text('${a.key.no}. ${shortAns(a)}',
+                        style: const TextStyle(fontSize: 15)),
+                  ),
+              ],
+            ),
+          ),
+          if (answers.isNotEmpty && !auto)
+            Padding(
+              padding: const EdgeInsets.all(10),
+              child: SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                    onPressed: busy ? null : _send, child: const Text('Kirim')),
+              ),
+            ),
         ]),
       ),
     );
