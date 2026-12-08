@@ -126,28 +126,45 @@ Keluaran: HANYA objek JSON {"<no>": jawaban, ...} untuk semua nomor, berurutan.
 
 Pertanyaan:
 ${jsonEncode(qs)}''';
-  final r = await http.post(
-    Uri.parse('https://api.groq.com/openai/v1/chat/completions'),
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': 'Bearer $key'
-    },
-    body: jsonEncode({
-      'model': model,
-      'messages': [
-        {'role': 'user', 'content': prompt}
-      ],
-      'response_format': {'type': 'json_object'},
-      'temperature': 0.4
-    }),
-  );
-  if (r.statusCode != 200) {
-    throw 'Groq HTTP ${r.statusCode}: ${utf8.decode(r.bodyBytes, allowMalformed: true)}';
+  Map<String, dynamic>? parsed;
+  var lastErr = '';
+  for (var attempt = 0; attempt < 3 && parsed == null; attempt++) {
+    final r = await http.post(
+      Uri.parse('https://api.groq.com/openai/v1/chat/completions'),
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $key'
+      },
+      body: jsonEncode({
+        'model': model,
+        'messages': [
+          {'role': 'user', 'content': prompt}
+        ],
+        'temperature': attempt == 0 ? 0.4 : 0.1
+      }),
+    );
+    final body = utf8.decode(r.bodyBytes, allowMalformed: true);
+    if (r.statusCode != 200) {
+      lastErr = 'Groq HTTP ${r.statusCode}: $body';
+      if (r.statusCode == 401 || r.statusCode == 404 || r.statusCode == 429) break;
+      continue;
+    }
+    final j = jsonDecode(body);
+    final txt = (j['choices'][0]['message']['content'] ?? '').toString();
+    final i1 = txt.indexOf('{');
+    final i2 = txt.lastIndexOf('}');
+    if (i1 < 0 || i2 <= i1) {
+      lastErr = 'AI tidak mengembalikan JSON. Coba ganti model.';
+      continue;
+    }
+    try {
+      parsed = Map<String, dynamic>.from(jsonDecode(txt.substring(i1, i2 + 1)));
+    } catch (e) {
+      lastErr = 'JSON dari AI rusak. Coba ganti model.';
+    }
   }
-  final j = jsonDecode(utf8.decode(r.bodyBytes));
-  final txt0 = j['choices'][0]['message']['content'];
-  final txt = txt0.toString().replaceAll(RegExp(r'^```(?:json)?|```$', multiLine: true), '').trim();
-  return Map<String, dynamic>.from(jsonDecode(txt));
+  if (parsed == null) throw lastErr;
+  return parsed;
 }
 
 String? matchOpt(List<String> opts, String v) {
